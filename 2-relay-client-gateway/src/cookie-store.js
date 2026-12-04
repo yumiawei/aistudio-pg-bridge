@@ -27,9 +27,27 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const cookieBackup = require('./cookie-backup');
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
+
+// Debounced cloud backup: every save/remove coalesces into one Gist write.
+// Scoped per store instance so multiple stores never share a timer.
+function makeBackupScheduler(store) {
+  let timer = null;
+  return function schedule() {
+    if (!cookieBackup.enabled()) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      cookieBackup.backupFromStore(store).catch((err) => {
+        console.warn(`[cookie-store] 云备份失败（不影响本地）: ${err.message}`);
+      });
+    }, 1500);
+    if (typeof timer.unref === 'function') timer.unref();
+  };
+}
 
 function safeFileName(accountId) {
   return String(accountId || 'account').replace(/[^A-Za-z0-9._-]/g, '_');
@@ -42,6 +60,7 @@ class CookieStore {
     try {
       fs.chmodSync(this.dir, DIR_MODE);
     } catch {}
+    this._scheduleBackup = makeBackupScheduler(this);
   }
 
   fileFor(accountId) {
@@ -108,6 +127,7 @@ class CookieStore {
     try {
       fs.chmodSync(file, FILE_MODE);
     } catch {}
+    this._scheduleBackup();
     return file;
   }
 
@@ -115,6 +135,7 @@ class CookieStore {
     const file = this.fileFor(accountId);
     try {
       fs.unlinkSync(file);
+      this._scheduleBackup();
       return true;
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;

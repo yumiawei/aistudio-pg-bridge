@@ -10,6 +10,8 @@ const { loadEnv, PROJECT_ROOT, parseEnv } = require('../src/env');
 loadEnv();
 
 const { createRelayServer } = require('../src/relay-server');
+const { CookieStore } = require('../src/cookie-store');
+const cookieBackup = require('../src/cookie-backup');
 
 function isLoopbackUrl(rawUrl) {
   try {
@@ -98,8 +100,28 @@ async function ensureLocalProofServer() {
   return child;
 }
 
+/** Restore cookies from cloud backup before the relay store loads from disk. */
+async function restoreCookieBackupIfNeeded() {
+  if (!cookieBackup.enabled() || !process.env.COOKIES_DIR) return;
+  const dir = path.resolve(PROJECT_ROOT, process.env.COOKIES_DIR);
+  const tmpStore = new CookieStore(dir);
+  // Only restore when local disk is empty (fresh Render instance).
+  if (tmpStore.count() > 0) {
+    console.log(`[Relay Gateway] 本地 Cookie 已存在 (${tmpStore.count()} 个)，跳过云恢复`);
+    return;
+  }
+  console.log('[Relay Gateway] 本地 Cookie 为空，尝试从云端备份恢复...');
+  const restored = await cookieBackup.restoreToStore(tmpStore);
+  if (restored > 0) {
+    console.log(`[Relay Gateway] 云端恢复完成: ${restored} 个账号`);
+  } else {
+    console.log('[Relay Gateway] 云端暂无备份可恢复（首次运行或备份为空）');
+  }
+}
+
 async function main() {
   await ensureLocalProofServer();
+  await restoreCookieBackupIfNeeded();
 
   const srv = createRelayServer();
   const info = await srv.listen();
