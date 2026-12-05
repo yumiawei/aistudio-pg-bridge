@@ -68,17 +68,50 @@ async function ensureLocalProofServer() {
     PROOF_PORT: String(localPort),
   };
 
-  console.log(`[Relay Gateway] 正在自动启动本地 WAA 签名服务 (${localUrl})...`);
-  const child = spawn(process.execPath, [proofEntry], {
-    cwd: proofDir,
-    env: childEnv,
-    stdio: 'inherit',
-  });
+  let currentChild = null;
+  let stopping = false;
+  let restarts = 0;
+  const RESTART_DELAY_MS = 1500;
+  const MAX_RESTARTS = 100; // generous cap to avoid infinite hot loop on fatal config error
+
+  const spawnProof = () => {
+    console.log(`[Relay Gateway] 启动本地 WAA 签名服务 (${localUrl})...`);
+    const child = spawn(process.execPath, [proofEntry], {
+      cwd: proofDir,
+      env: childEnv,
+      stdio: 'inherit',
+    });
+    currentChild = child;
+
+    // 关键守护：签名服务子进程崩溃/退出后自动重新拉起，
+    // 避免免费层内存抖动导致进程死亡后网关永久 fetch failed。
+    child.on('exit', (code, signal) => {
+      if (stopping) return;
+      if (child !== currentChild) return; // stale child, already replaced
+      restarts += 1;
+      if (restarts > MAX_RESTARTS) {
+        console.error('[Relay Gateway] 签名服务重启次数超过上限，停止自动重启');
+        return;
+      }
+      console.warn(
+        `[Relay Gateway] 签名服务意外退出 (code=${code}, signal=${signal})，${RESTART_DELAY_MS}ms 后自动重启 (第 ${restarts} 次)`
+      );
+      setTimeout(() => {
+        if (!stopping) spawnProof();
+      }, RESTART_DELAY_MS);
+    });
+    child.on('error', (err) => {
+      console.error('[Relay Gateway] 签名服务 spawn 失败:', err && err.message);
+    });
+    return child;
+  };
 
   const stopChild = () => {
-    if (!child.killed) {
+    stopping = true;
+    const c = currentChild;
+    if (c && !c.killed) {
       try {
-        child.kill('SIGTERM');
+        c.kill('SIGTERM');
       } catch {}
     }
   };
@@ -86,9 +119,11 @@ async function ensureLocalProofServer() {
   process.once('SIGTERM', stopChild);
   process.once('exit', stopChild);
 
+  const child = spawnProof();
+
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null && !stopping) {
       throw new Error(`本地 WAA 签名服务提前退出 (exitCode=${child.exitCode})`);
     }
     if (await isProofServerReady(localUrl)) {
