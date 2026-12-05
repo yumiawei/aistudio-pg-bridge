@@ -1,14 +1,15 @@
 // ==UserScript==
 // @name         AI Studio WAA Cookie & User Grabber
 // @namespace    https://aistudio.google.com/
-// @version      1.2.0
-// @description  在 AI Studio 网页一键抓取包含 HttpOnly 的核心 Cookie、authUser、Pro 等级并导出到剪切板或推送至本地中转端
+// @version      1.5.0
+// @description  抓取 HttpOnly Cookie，一键续期到多个 Render 云端（自动探测全部登录账号）+ 本地中转端
 // @match        https://aistudio.google.com/*
 // @match        https://accounts.google.com/*
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      alkalimakersuite-pa.clients6.google.com
 // @connect      accounts.google.com
+// @connect      *.onrender.com
 // @grant        GM_cookie
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
@@ -21,6 +22,16 @@
   'use strict';
 
   const DEFAULT_LOCAL_RELAY = 'http://127.0.0.1:18802';
+  // 多个 Render 云端：一次抓 Cookie 同时续期到所有目标
+  const CLOUD_RELAYS = [
+    'https://aistudio-pg-bridge-l3q4.onrender.com',
+    'https://aistudio-pg-bridge-7xv7.onrender.com',
+  ];
+  const DEFAULT_CLOUD_KEY = 'sk-waa-local-relay-key';
+  const CLOUD_KEY_LS = 'waa_cloud_key';
+  function getCloudKey() {
+    try { return localStorage.getItem(CLOUD_KEY_LS) || DEFAULT_CLOUD_KEY; } catch { return DEFAULT_CLOUD_KEY; }
+  }
   const AISTUDIO_ORIGIN = 'https://aistudio.google.com';
   const BENEFIT_TIER_URL =
     'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetAiStudioBenefitTier';
@@ -320,9 +331,54 @@
     });
   }
 
+  // 推送到一个云端（多账号自动探测：authUser=-1 + autoAuthUser=true）
+  function pushToCloudRelay(payload, relayBase, apiKey) {
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        return resolve({ ok: false, target: relayBase, error: 'GM_xmlhttpRequest unavailable' });
+      }
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: `${String(relayBase).replace(/\/+$/, '')}/api/accounts/add`,
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+        data: JSON.stringify({
+          cookies: payload.cookies,
+          authUser: -1,
+          autoAuthUser: true,
+          g1Tier: payload.g1Tier,
+        }),
+        timeout: 30000,
+        onload: (res) => {
+          try {
+            const d = JSON.parse(res.responseText);
+            resolve({ ok: res.status >= 200 && res.status < 300 && !!d.ok, target: relayBase, status: res.status, data: d });
+          } catch (e) {
+            resolve({ ok: false, target: relayBase, status: res.status, error: 'bad response: ' + String(res.responseText).slice(0, 120) });
+          }
+        },
+        onerror: (err) => resolve({ ok: false, target: relayBase, error: String(err && err.error || err || 'network error') }),
+        ontimeout: () => resolve({ ok: false, target: relayBase, error: 'timeout' }),
+      });
+    });
+  }
+
+  // 一次推送到所有云端
+  async function pushToAllClouds(payload) {
+    const key = getCloudKey();
+    const results = [];
+    for (const relay of CLOUD_RELAYS) {
+      results.push(await pushToCloudRelay(payload, relay, key));
+    }
+    return results;
+  }
+
   try {
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     win.__waaGrabToClipboard = grabAllAndCopyToClipboard;
+    win.__waaPushToClouds = async () => {
+      const data = await grabAllData();
+      return await pushToAllClouds(data);
+    };
   } catch {}
 
   try {
@@ -333,6 +389,27 @@
       GM_registerMenuCommand('🚀 推送 Cookie 到本地中转端 (127.0.0.1:18802)', async () => {
         const data = await grabAllAndCopyToClipboard();
         await pushToLocalRelay(data);
+      });
+      GM_registerMenuCommand('☁️ 一键续期全部云端（新号+老号，自动探测所有账号）', async () => {
+        try {
+          const data = await grabAllData();
+          const results = await pushToAllClouds(data);
+          const lines = results.map((r) => {
+            const n = r.data && (r.data.added || (r.data.accounts && r.data.accounts.length)) || 0;
+            return `${r.ok ? '✅' : '❌'} ${r.target.replace('https://', '')}${r.ok ? ` (${n} 个账号)` : ': ' + (r.error || r.status)}`;
+          });
+          window.alert('云端续期结果：\n' + lines.join('\n'));
+        } catch (e) {
+          window.alert('❌ 续期失败：' + (e && e.message || e));
+        }
+      });
+      GM_registerMenuCommand('🔑 设置云端 API Key（默认 sk-waa-local-relay-key）', () => {
+        const cur = getCloudKey();
+        const next = window.prompt('输入云端 API Key（两个 Render 服务通用）：', cur);
+        if (next && next.trim()) {
+          try { localStorage.setItem(CLOUD_KEY_LS, next.trim()); } catch (e) {}
+          window.alert('已保存云端 API Key。');
+        }
       });
     }
   } catch {}
@@ -414,8 +491,41 @@
       }
     };
 
+    const btnCloud = document.createElement('button');
+    btnCloud.textContent = '☁️ 一键续期云端（双号）';
+    btnCloud.style.cssText = [
+      'padding:9px 12px',
+      'border-radius:8px',
+      'border:1px solid #a78bfa',
+      'background:#5b21b6',
+      'color:#f5f3ff',
+      'font-size:13px',
+      'font-weight:600',
+      'cursor:pointer',
+      'box-shadow:0 4px 14px rgba(0,0,0,0.45)',
+    ].join(';');
+    btnCloud.onclick = async () => {
+      btnCloud.textContent = '⏳ 正在续期两个云端...';
+      try {
+        const data = await grabAllData();
+        if (!data.ok) {
+          btnCloud.textContent = '❌ Cookie 抓取不完整';
+          return;
+        }
+        const results = await pushToAllClouds(data);
+        const okCount = results.filter((r) => r.ok).length;
+        const n = Math.max(0, ...results.map((r) => (r.data && (r.data.added || (r.data.accounts && r.data.accounts.length))) || 0));
+        btnCloud.textContent = okCount === results.length
+          ? `✅ 双云端已续 (${n} 账号)`
+          : `⚠️ ${okCount}/${results.length} 云端成功`;
+      } catch (e) {
+        btnCloud.textContent = '❌ 续期失败';
+      }
+    };
+
     box.appendChild(btnCopy);
     box.appendChild(btnPush);
+    box.appendChild(btnCloud);
     root.appendChild(box);
   }
 
