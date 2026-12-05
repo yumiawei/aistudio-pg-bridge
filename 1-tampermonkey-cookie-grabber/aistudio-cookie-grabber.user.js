@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AI Studio WAA Cookie & User Grabber
 // @namespace    https://aistudio.google.com/
-// @version      1.5.0
-// @description  抓取 HttpOnly Cookie，一键续期到多个 Render 云端（自动探测全部登录账号）+ 本地中转端
+// @version      1.6.0
+// @description  抓取 HttpOnly Cookie，自动/一键续期到多个 Render 云端（自动探测全部登录账号）+ 本地中转端
 // @match        https://aistudio.google.com/*
 // @match        https://accounts.google.com/*
 // @connect      127.0.0.1
@@ -31,6 +31,24 @@
   const CLOUD_KEY_LS = 'waa_cloud_key';
   function getCloudKey() {
     try { return localStorage.getItem(CLOUD_KEY_LS) || DEFAULT_CLOUD_KEY; } catch { return DEFAULT_CLOUD_KEY; }
+  }
+
+  // ===== 自动续期配置 =====
+  const AUTO_RENEW_LS = 'waa_auto_renew_enabled';       // 开关：'1' 开 / '0' 关
+  const AUTO_RENEW_LAST_LS = 'waa_auto_renew_last_ts';  // 上次成功续期时间戳
+  const AUTO_RENEW_INTERVAL_LS = 'waa_auto_renew_interval_ms'; // 续期间隔（毫秒）
+  const DEFAULT_AUTO_RENEW_INTERVAL = 30 * 60 * 1000;   // 默认 30 分钟
+  function isAutoRenewEnabled() {
+    try { return localStorage.getItem(AUTO_RENEW_LS) !== '0'; } catch { return true; }
+  }
+  function getAutoRenewInterval() {
+    try {
+      const v = Number(localStorage.getItem(AUTO_RENEW_INTERVAL_LS));
+      return Number.isFinite(v) && v >= 60 * 1000 ? v : DEFAULT_AUTO_RENEW_INTERVAL;
+    } catch { return DEFAULT_AUTO_RENEW_INTERVAL; }
+  }
+  function getLastRenewTs() {
+    try { return Number(localStorage.getItem(AUTO_RENEW_LAST_LS)) || 0; } catch { return 0; }
   }
   const AISTUDIO_ORIGIN = 'https://aistudio.google.com';
   const BENEFIT_TIER_URL =
@@ -372,6 +390,38 @@
     return results;
   }
 
+  // ===== 自动续期核心：只在已登录 AI Studio 且有有效核心 Cookie 时推送 =====
+  let autoRenewRunning = false;
+  async function autoRenew({ force = false } = {}) {
+    if (autoRenewRunning) return { skipped: 'running' };
+    if (!isAutoRenewEnabled() && !force) return { skipped: 'disabled' };
+    // 只在 aistudio.google.com 页面抓（accounts.google.com 登录页 Cookie 不全）
+    if (!location.hostname.endsWith('aistudio.google.com')) return { skipped: 'wrong-host' };
+    const last = getLastRenewTs();
+    const interval = getAutoRenewInterval();
+    if (!force && last && Date.now() - last < interval) {
+      return { skipped: 'throttled', nextInMs: interval - (Date.now() - last) };
+    }
+    autoRenewRunning = true;
+    try {
+      const data = await grabAllData();
+      // 没登录 / Cookie 抓不全就跳过，不记录时间（下次继续尝试）
+      if (!data.ok) return { skipped: 'no-cookie' };
+      const results = await pushToAllClouds(data);
+      const okCount = results.filter((r) => r.ok).length;
+      if (okCount > 0) {
+        try { localStorage.setItem(AUTO_RENEW_LAST_LS, String(Date.now())); } catch (e) {}
+      }
+      console.log('[WAA 自动续期] 结果:', okCount + '/' + results.length, '云端成功');
+      return { ok: okCount > 0, okCount, total: results.length, results };
+    } catch (e) {
+      console.warn('[WAA 自动续期] 异常:', e && e.message || e);
+      return { ok: false, error: String(e && e.message || e) };
+    } finally {
+      autoRenewRunning = false;
+    }
+  }
+
   try {
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     win.__waaGrabToClipboard = grabAllAndCopyToClipboard;
@@ -379,6 +429,7 @@
       const data = await grabAllData();
       return await pushToAllClouds(data);
     };
+    win.__waaAutoRenew = autoRenew;
   } catch {}
 
   try {
@@ -409,6 +460,30 @@
         if (next && next.trim()) {
           try { localStorage.setItem(CLOUD_KEY_LS, next.trim()); } catch (e) {}
           window.alert('已保存云端 API Key。');
+        }
+      });
+      GM_registerMenuCommand((isAutoRenewEnabled() ? '✅ 自动续期：已开启（点此关闭）' : '⛔ 自动续期：已关闭（点此开启）'), () => {
+        const next = isAutoRenewEnabled() ? '0' : '1';
+        try { localStorage.setItem(AUTO_RENEW_LS, next); } catch (e) {}
+        window.alert(next === '1'
+          ? '已开启自动续期：打开 AI Studio 页面时，每隔一段时间自动把 Cookie 续到两个云端。'
+          : '已关闭自动续期，以后需要手动点按钮续期。');
+      });
+      GM_registerMenuCommand('⏱️ 设置自动续期间隔（默认 30 分钟）', () => {
+        const curMin = Math.round(getAutoRenewInterval() / 60000);
+        const input = window.prompt('输入续期间隔（分钟，最小 1 分钟）：', String(curMin));
+        const n = Number(input);
+        if (Number.isFinite(n) && n >= 1) {
+          try { localStorage.setItem(AUTO_RENEW_INTERVAL_LS, String(n * 60000)); } catch (e) {}
+          window.alert('已设置为每 ' + n + ' 分钟自动续期一次。');
+        }
+      });
+      GM_registerMenuCommand('⚡ 立即自动续期一次（忽略间隔限制）', async () => {
+        const out = await autoRenew({ force: true });
+        if (out.skipped) {
+          window.alert('跳过：' + out.skipped + '（需在 aistudio.google.com 页面且已登录）');
+        } else {
+          window.alert('续期完成：' + out.okCount + '/' + out.total + ' 云端成功');
         }
       });
     }
@@ -530,4 +605,23 @@
   }
 
   setInterval(ensureFloatingWidget, 1000);
+
+  // ===== 自动续期定时器：每 1 分钟检查一次，到点且已登录才真正推送 =====
+  let autoTimerStarted = false;
+  function startAutoRenewTimer() {
+    if (autoTimerStarted) return;
+    autoTimerStarted = true;
+    // 打开页面 8 秒后先试一次（等登录态稳定）；内部有节流，不会重复推
+    setTimeout(() => { autoRenew().catch(() => {}); }, 8000);
+    // 之后每分钟检查是否到点
+    setInterval(() => { autoRenew().catch(() => {}); }, 60 * 1000);
+    console.log('[WAA 自动续期] 已启动，开关=' + (isAutoRenewEnabled() ? '开' : '关') + '，间隔=' + Math.round(getAutoRenewInterval() / 60000) + '分钟');
+  }
+  if (location.hostname.endsWith('aistudio.google.com')) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startAutoRenewTimer, { once: true });
+    } else {
+      startAutoRenewTimer();
+    }
+  }
 })();
