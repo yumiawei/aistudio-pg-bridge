@@ -3075,6 +3075,7 @@ function createRelayServer(options = {}) {
         { id: 'gemini-4-hydrogen-high', displayName: 'Gemini 4 Hydrogen (High Thinking)' },
         { id: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium Thinking)' },
         { id: 'gemini-4-hydrogen-low', displayName: 'Gemini 4 Hydrogen (Low Thinking)' },
+        { id: 'gemini-helium', displayName: 'Gemini Helium' },
         { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' },
         { id: 'gemini-3.8-flash-high', displayName: 'Gemini 3.8 Flash (High Thinking)' },
         { id: 'gemini-3.8-flash-low', displayName: 'Gemini 3.8 Flash (Low Thinking)' },
