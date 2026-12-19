@@ -212,6 +212,14 @@ function resolveModelAlias(modelInput, fallback = 'models/gemini-3.8-flash') {
   ) {
     return 'models/gemini-4-hydrogen';
   }
+
+  if (
+    lower === 'helium' ||
+    lower === 'gemini-helium' ||
+    lower === 'models/gemini-helium'
+  ) {
+    return 'models/gemini-helium';
+  }
   return raw.startsWith('models/') ? raw : `models/${raw}`;
 }
 
@@ -1064,6 +1072,7 @@ const DASHBOARD_TEXT_MODELS = [
   'gemini-4-carbon(-low/medium/high)',
   'gemini-4-neon(-low/medium/high/xhigh)',
   'gemini-4-hydrogen(-low/medium/high/xhigh)',
+  'gemini-helium',
   'gemini-3.8-flash(-high/low)',
   'gemini-3.6-flash',
   'gemini-3.5-flash-lite(-high/low)',
